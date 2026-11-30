@@ -1,6 +1,7 @@
 import asyncio
+import json
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
@@ -498,6 +499,128 @@ class MailNotifyPlugin(Star):
             lines.append(f"{i}. 📋 {m['subject']}")
             lines.append(f"   📤 {m['from_name']}  🕐 {self._format_mail_time(m)}")
         yield event.plain_result("\n".join(lines))
+
+    @filter.llm_tool("mail_query_natural")
+    async def llm_mail_query_natural(
+        self, event: AstrMessageEvent, query: str = "", days: int = 0
+    ) -> str:
+        """查询所有者邮箱中的邮件，用于回答最近邮件、发件人、主题或正文内容问题。
+
+        【触发规则】
+        - 当用户询问“看看我邮箱”“最近有什么邮件”“有没有某人发来的邮件”“邮件里说了什么”等时调用。
+        - 仅插件管理员可调用；非管理员调用会被拒绝。
+        - 查询最近邮件时 query 留空；用户指定发件人、主题或正文关键词时填入关键词。
+        - days 传 0 或留空时使用插件配置中的默认天数。
+
+        Args:
+            query(string): 可选关键词，匹配发件人、主题或正文；询问最近邮件时留空。
+            days(number): 查询最近多少天；0 或留空使用配置默认值，范围 1 到 30。
+        """
+        if not self._is_plugin_admin(event):
+            return "❌ 无权限查看邮箱。"
+
+        accounts = [
+            acc
+            for acc in self.config.get("mail_accounts", [])
+            if acc.get("email") and acc.get("imap_server")
+        ]
+        if not accounts:
+            return "❌ 尚未配置可查询的邮箱账户。"
+
+        def config_int(key: str, default: int, low: int, high: int) -> int:
+            try:
+                return max(low, min(int(self.config.get(key, default)), high))
+            except (TypeError, ValueError):
+                return default
+
+        default_days = config_int("natural_query_default_days", 3, 1, 30)
+        max_emails = config_int("natural_query_max_emails", 10, 1, 20)
+        body_chars = config_int("natural_query_body_chars", 300, 50, 2000)
+        timeout_seconds = config_int("natural_query_timeout_seconds", 20, 5, 60)
+        fallback_days = config_int("natural_query_fallback_days", 1, 0, 30)
+
+        try:
+            requested_days = int(days)
+        except (TypeError, ValueError):
+            requested_days = 0
+        if requested_days <= 0:
+            requested_days = default_days
+        requested_days = max(1, min(requested_days, 30))
+
+        keyword = (query or "").strip().lower()
+        results = []
+        errors = []
+        effective_days = requested_days
+
+        async def fetch(account: dict, query_days: int) -> list[dict]:
+            since_dt = datetime.now(timezone.utc) - timedelta(days=query_days)
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    imap_query_since,
+                    account,
+                    since_dt,
+                    body_chars,
+                    max_emails,
+                    timeout_seconds,
+                ),
+                timeout=timeout_seconds + 5,
+            )
+
+        for account in accounts:
+            try:
+                emails = await fetch(account, requested_days)
+            except Exception as e:
+                if fallback_days > 0 and requested_days > fallback_days:
+                    try:
+                        emails = await fetch(account, fallback_days)
+                        effective_days = min(effective_days, fallback_days)
+                    except Exception as e2:
+                        errors.append(
+                            f"{account.get('name') or account.get('email')}: {e2}"
+                        )
+                        continue
+                else:
+                    errors.append(f"{account.get('name') or account.get('email')}: {e}")
+                    continue
+
+            for mail in emails:
+                haystack = " ".join(
+                    [
+                        str(mail.get("subject", "")),
+                        str(mail.get("from_name", "")),
+                        str(mail.get("from_addr", "")),
+                        str(mail.get("body", "")),
+                    ]
+                ).lower()
+                if keyword and keyword not in haystack:
+                    continue
+                results.append(
+                    {
+                        "account": account.get("name") or account.get("email"),
+                        "uid": mail.get("uid"),
+                        "subject": mail.get("subject"),
+                        "from": mail.get("from_name"),
+                        "from_address": mail.get("from_addr"),
+                        "date": self._format_mail_time(mail),
+                        "body": mail.get("body", ""),
+                    }
+                )
+
+        if not results:
+            if errors:
+                return "邮箱查询失败：" + "；".join(errors)
+            return f"最近 {effective_days} 天内没有找到符合条件的邮件。"
+
+        results = results[-max_emails:][::-1]
+        return json.dumps(
+            {
+                "requested_days": requested_days,
+                "effective_days": effective_days,
+                "query": keyword,
+                "emails": results,
+            },
+            ensure_ascii=False,
+        )
 
     @filter.command("mail_reply")
     async def mail_reply(self, event: AstrMessageEvent):

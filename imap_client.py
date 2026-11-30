@@ -51,7 +51,7 @@ def is_recent_email(mail_info: dict, init_dt: datetime) -> bool:
         return True
 
 
-def _connect(account: dict) -> imaplib.IMAP4 | imaplib.IMAP4_SSL:
+def _connect(account: dict, timeout: int = 30) -> imaplib.IMAP4 | imaplib.IMAP4_SSL:
     """根据账户配置建立 IMAP 连接并完成认证，返回已选中 INBOX 的连接对象。
 
     Args:
@@ -64,11 +64,11 @@ def _connect(account: dict) -> imaplib.IMAP4 | imaplib.IMAP4_SSL:
     port = account.get("imap_port", 993)  # SSL 端口默认 993
     use_ssl = account.get("use_ssl", True)
 
-    # 根据是否启用 SSL 选择对应的连接类，超时设置为 30 秒
+    # 根据是否启用 SSL 选择对应的连接类，超时由调用方配置。
     if use_ssl:
-        conn = _IMAP4SSLPreferredIPv4(server, port, timeout=30)
+        conn = _IMAP4SSLPreferredIPv4(server, port, timeout=timeout)
     else:
-        conn = _IMAP4PreferredIPv4(server, port, timeout=30)
+        conn = _IMAP4PreferredIPv4(server, port, timeout=timeout)
 
     conn.login(account["email"], account["password"])
 
@@ -206,9 +206,7 @@ def imap_fetch_new(
             if not isinstance(raw, bytes):
                 continue
             msg = email_lib.message_from_bytes(raw)
-            new_emails.append(
-                _parse_email(msg, uid, preview_body_len, filter_body_len)
-            )
+            new_emails.append(_parse_email(msg, uid, preview_body_len, filter_body_len))
     finally:
         # 无论成功或异常，确保 IMAP 连接被正常关闭
         try:
@@ -220,7 +218,11 @@ def imap_fetch_new(
 
 
 def imap_query_since(
-    account: dict, since_dt: datetime, max_body_len: int
+    account: dict,
+    since_dt: datetime,
+    max_body_len: int,
+    limit: int = 20,
+    timeout: int = 30,
 ) -> list[dict]:
     """查询指定日期之后的邮件列表，供 /mail_query 指令使用。同步函数，调用方应通过 asyncio.to_thread() 执行。
 
@@ -231,11 +233,14 @@ def imap_query_since(
         account:      账户配置字典。
         since_dt:     查询起始日期（含当天），由 /mail_query 指令传入。
         max_body_len: 正文截取最大字符数。
+        limit:        最多返回的最新邮件数量，范围 1~20。
+        timeout:      IMAP 套接字超时时间（秒）。
 
     Returns:
-        满足条件的邮件字典列表，按 UID 升序排列（最多 20 封）。
+        满足条件的邮件字典列表，按 UID 升序排列（最多 limit 封）。
     """
-    conn = _connect(account)
+    limit = max(1, min(int(limit), 20))
+    conn = _connect(account, timeout=timeout)
     results: list[dict] = []
 
     try:
@@ -247,7 +252,7 @@ def imap_query_since(
 
         uid_list = data[0].split()
         # 限制最多返回最新 20 封，防止结果过多导致消息过长
-        for uid in uid_list[-20:]:
+        for uid in uid_list[-limit:]:
             status, msg_data = conn.uid("fetch", uid, "(RFC822)")
             if status != "OK" or not msg_data or not msg_data[0]:
                 continue

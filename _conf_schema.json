@@ -35,7 +35,8 @@
             "description": "密码或应用专用密码",
             "type": "string",
             "default": "",
-            "hint": "当邮箱服务要求时，请填写授权码或应用专用密码"
+            "hint": "当邮箱服务要求时，请填写授权码或应用专用密码",
+            "secret": true
           },
           "smtp_server": {
             "description": "SMTP 服务器地址",
@@ -59,7 +60,8 @@
             "description": "SMTP 密码或应用专用密码",
             "type": "string",
             "default": "",
-            "hint": "留空时默认复用上方的 IMAP 密码"
+            "hint": "留空时默认复用上方的 IMAP 密码",
+            "secret": true
           },
           "use_ssl": {
             "description": "IMAP 使用 SSL 连接",
@@ -210,5 +212,60 @@
     "type": "int",
     "default": 3000,
     "hint": "用于正文黑白名单匹配的最大字符数"
+  },
+  "natural_query_default_days": {
+    "description": "自然语言查邮箱的默认回溯天数",
+    "type": "int",
+    "default": 3,
+    "slider": {
+      "min": 1,
+      "max": 30,
+      "step": 1
+    },
+    "hint": "用户说“最近邮件”且未指定天数时使用；范围 1~30 天。"
+  },
+  "natural_query_max_emails": {
+    "description": "自然语言查邮箱最多返回的邮件数",
+    "type": "int",
+    "default": 10,
+    "slider": {
+      "min": 1,
+      "max": 20,
+      "step": 1
+    },
+    "hint": "数量越少查询越快；范围 1~20 封。"
+  },
+  "natural_query_body_chars": {
+    "description": "自然语言查邮箱的正文预览长度",
+    "type": "int",
+    "default": 300,
+    "slider": {
+      "min": 50,
+      "max": 2000,
+      "step": 50
+    },
+    "hint": "每封邮件返回给大模型的正文预览字符数；范围 50~2000。"
+  },
+  "natural_query_timeout_seconds": {
+    "description": "自然语言查邮箱的单次超时时间（秒）",
+    "type": "int",
+    "default": 20,
+    "slider": {
+      "min": 5,
+      "max": 60,
+      "step": 5
+    },
+    "hint": "超过该时间会停止等待，并尝试配置的降级天数。"
+  },
+  "natural_query_fallback_days": {
+    "description": "自然语言查邮箱超时后的降级回溯天数",
+    "type": "int",
+    "default": 1,
+    "slider": {
+      "min": 0,
+      "max": 30,
+      "step": 1
+    },
+    "hint": "0 表示关闭自动降级；建议小于默认回溯天数。"
   }
 }
